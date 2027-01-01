@@ -1,0 +1,72 @@
+name: Sync upstream
+
+on:
+  schedule:
+    # 每 6 小时自动同步一次上游（UTC 0/6/12/18 点）
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/lukaizj/prompt-gallery.git
+
+      - name: Merge upstream main
+        id: merge
+        run: |
+          set -euo pipefail
+          git fetch --no-tags upstream main
+          UPSTREAM_SHA="$(git rev-parse upstream/main)"
+          echo "upstream/main = ${UPSTREAM_SHA}"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git merge --no-edit -m "chore: sync upstream lukaizj/prompt-gallery@${UPSTREAM_SHA:0:7}" upstream/main
+          git push origin HEAD:main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Keep Pages entry files
+        id: guard
+        run: |
+          set -euo pipefail
+          if [ ! -f index.html ]; then
+            echo "::error::index.html (root landing redirect) is missing after merge"
+            exit 1
+          fi
+          if [ ! -f .nojekyll ]; then
+            : > .nojekyll
+            git add .nojekyll
+            git commit -m "chore: restore .nojekyll for GitHub Pages"
+            git push origin HEAD:main
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Summary
+        run: |
+          echo "### Sync result" >> "$GITHUB_STEP_SUMMARY"
+          echo "- merged upstream: ${{ steps.merge.outputs.pushed }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- restored .nojekyll: ${{ steps.guard.outputs.restored }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- HEAD: $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
